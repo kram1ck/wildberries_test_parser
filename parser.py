@@ -79,6 +79,14 @@ def write_to_excel(file: str, products: list):
         print("Нет данных для экспорта в Excel")
         return
     
+    all_characteristics = set()
+    for prod in products:
+        characteristics = prod.get("characteristics")
+        if characteristics and isinstance(characteristics, dict):
+            all_characteristics.update(characteristics.keys())
+    
+    all_characteristics = sorted(all_characteristics)
+    
     excel_data = []
     for prod in products:
         row = {}
@@ -107,11 +115,12 @@ def write_to_excel(file: str, products: list):
             row["Изображения"] = None
         
         characteristics = prod.get("characteristics")
-        if characteristics:
-            char_str = "; ".join(f"{k}: {v}" for k, v in characteristics.items())
-            row["Характеристики"] = char_str
+        if characteristics and isinstance(characteristics, dict):
+            for char_name in all_characteristics:
+                row[char_name] = characteristics.get(char_name, None)
         else:
-            row["Характеристики"] = None
+            for char_name in all_characteristics:
+                row[char_name] = None
         
         excel_data.append(row)
     
