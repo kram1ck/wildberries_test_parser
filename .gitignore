@@ -1,2 +1,4 @@
 headers.py
 test.json
+*.xlsx
+__pycache__

@@ -1,6 +1,6 @@
-from calendar import c
 import json
 import requests
+import pandas as pd
 
 QUERY = "пальто"
 from headers import HEADERS
@@ -9,6 +9,55 @@ from headers import HEADERS
 def write_to_json(file: str, products: list):
     with open(file, "w", encoding="utf-8") as f:
         json.dump(products, f, ensure_ascii=False, indent=2)
+
+def write_to_excel(file: str, products: list):
+    if not products:
+        print("Нет данных для экспорта в Excel")
+        return
+    
+    excel_data = []
+    for prod in products:
+        row = {}
+        
+        # Простые поля
+        row["Ссылка"] = prod.get("link")
+        row["Артикул"] = prod.get("article")
+        row["Название"] = prod.get("name")
+        row["Цена"] = prod.get("price")
+        row["Остатки"] = prod.get("remaining")
+        row["Рейтинг"] = prod.get("rating")
+        row["Отзывы"] = prod.get("feedbacks")
+        row["Продавец"] = prod.get("seller")
+        row["ID продавца"] = prod.get("seller_id")
+        row["Описание"] = prod.get("description")
+        
+        sizes = prod.get("sizes")
+        if sizes:
+            row["Размеры"] = ", ".join(str(s) for s in sizes) if isinstance(sizes, list) else str(sizes)
+        else:
+            row["Размеры"] = None
+        
+        images = prod.get("images")
+        if images:
+            row["Изображения"] = ", ".join(str(img) for img in images) if isinstance(images, list) else str(images)
+        else:
+            row["Изображения"] = None
+        
+        characteristics = prod.get("characteristics")
+        if characteristics:
+            char_str = "; ".join(f"{k}: {v}" for k, v in characteristics.items())
+            row["Характеристики"] = char_str
+        else:
+            row["Характеристики"] = None
+        
+        excel_data.append(row)
+    
+    df = pd.DataFrame(excel_data)
+    try:
+        df.to_excel(file, index=False, engine='openpyxl')
+        print(f"Данные успешно экспортированы в {file}")
+    except Exception as e:
+        print(f"Ошибка при экспорте в Excel:", e)
 
 def parse_products_data() -> list[dict]:
     main_url = f"https://www.wildberries.ru/__internal/search/exactmatch/ru/common/v18/" \
@@ -184,9 +233,8 @@ def parse_additional_data(article: str, precision: int) -> dict | None:
     urls_stack = [
         f"https://basket-{basket:02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}",
     ]
-    for i in range(0, precision):
+    for i in range(1, precision):
         urls_stack.append(f"https://basket-{(basket+i):02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}")
-    for i in range(0, precision):
         urls_stack.append(f"https://basket-{(basket-i):02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}")
 
     for url in urls_stack:
@@ -215,7 +263,6 @@ def parse_additional_data(article: str, precision: int) -> dict | None:
             return result
     return None
 
-
 def parse_seller_data(article: str) -> dict | None:
     main_url = "https://www.wildberries.ru/__internal/card/cards/v4/" \
         "detail?appType=1" \
@@ -242,20 +289,24 @@ def parse_seller_data(article: str) -> dict | None:
     return None
 
 
-products = parse_products_data()
-print("Получили основные товары!")
-print("Делаем запросы к каждому товару отдельно")
-for prod in products:
-    additional = parse_additional_data(str(prod["article"]), 5)
-    if additional:
-        prod.update(additional)
-        print("Загрузили описание товара", prod["article"])
-    else:
-        print("НЕ загрузили описание товара", prod["article"])
-    seller_info = parse_seller_data(str(prod["article"]))
-    if seller_info:
-        prod.update(seller_info)
-    
+if __name__ == "__main__":
+    products = parse_products_data()
+    print("Получили основные товары!")
+    print("Делаем запросы к каждому товару отдельно")
+    for prod in products:
+        seller_info = parse_seller_data(str(prod["article"]))
+        if seller_info:
+            prod.update(seller_info)
+        additional = parse_additional_data(str(prod["article"]), 5)
+        if additional:
+            prod.update(additional)
+            print("Загрузили описание товара", prod["article"])
+        else:
+            print("НЕ загрузили описание товара", prod["article"])
 
-write_to_json("test.json", products)
-print("Записали в файл")
+
+    write_to_json("test.json", products)
+    print("Записали в JSON файл")
+    
+    write_to_excel("products.xlsx", products)
+    print("Записали в Excel файл")
