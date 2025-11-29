@@ -1,8 +1,13 @@
 import json
-import requests
+import asyncio
+from asyncio.taskgroups import exceptions
+import httpx
 import pandas as pd
 
-QUERY = "пальто"
+QUERY = "пальто из натуральной шерсти"
+MAX_PAGES = 100
+SEMAPHORE_MAX_CONN = 10
+PRECISION = 10
 from headers import HEADERS
 
 
@@ -19,7 +24,6 @@ def write_to_excel(file: str, products: list):
     for prod in products:
         row = {}
         
-        # Простые поля
         row["Ссылка"] = prod.get("link")
         row["Артикул"] = prod.get("article")
         row["Название"] = prod.get("name")
@@ -59,7 +63,7 @@ def write_to_excel(file: str, products: list):
     except Exception as e:
         print(f"Ошибка при экспорте в Excel:", e)
 
-def parse_products_data() -> list[dict]:
+async def parse_products_page(client: httpx.AsyncClient, page: int) -> tuple[list[dict], bool]:
     main_url = f"https://www.wildberries.ru/__internal/search/exactmatch/ru/common/v18/" \
         "search?ab_testing=false" \
         "&ab_testing=false" \
@@ -74,12 +78,23 @@ def parse_products_data() -> list[dict]:
         "&resultset=catalog" \
         "&sort=popular" \
         "&spp=30" \
-        "&suppressSpellcheck=false"
+        "&suppressSpellcheck=false" \
+        f"&page={page}"
 
-    r = requests.get(url=main_url, headers=HEADERS)
     products = []
     try:
+        r = await client.get(url=main_url, headers=HEADERS, timeout=10.0)
+        
+        if r.status_code != 200:
+            print(f"Получен статус {r.status_code} на странице {page}. Останавливаем парсинг.")
+            return products, False
+        
         data = r.json()
+        
+        if "products" not in data or len(data["products"]) == 0:
+            print(f"Страница {page}: товаров не найдено. Останавливаем парсинг.")
+            return products, False
+        
         for prod in data["products"]:
             try:
                 result = {
@@ -97,7 +112,7 @@ def parse_products_data() -> list[dict]:
                 result["name"] = prod.get("name")
 
                 sizes = prod.get("sizes")
-                result["price"] = sizes[0]["price"]["product"]
+                result["price"] = sizes[0]["price"]["product"] // 100 
                 result["sizes"] = [size.get("name") for size in sizes]
 
                 remain = int(prod.get("totalQuantity"))
@@ -105,13 +120,43 @@ def parse_products_data() -> list[dict]:
                 result["rating"] = prod.get("reviewRating")
                 result["feedbacks"] = prod.get("nmFeedbacks")
             except Exception as e:
-                print("Ошибка при заполнении данных: ", e)
+                print(f"Ошибка при заполнении данных (страница {page}):", e)
                 continue
             else:
                 products.append(result)
+        
+        return products, True
+    except (httpx.HTTPStatusError) as e:
+        print(f"HTTP ошибка на странице {page}: {e}. Останавливаем парсинг.")
     except Exception as e:
-        print("Ошибка при чтении данных: ", e)
-    return products
+        print(f"Ошибка при чтении данных страницы {page}: {e}. Останавливаем парсинг.")
+    return products, False
+
+async def parse_products_data(client: httpx.AsyncClient) -> list[dict]:
+    print("Начинаем обработку страниц...")
+    
+    all_products = []
+    page = 1
+    
+    while page <= MAX_PAGES:
+        print(f"Обрабатываем страницу {page}...")
+        page_products, success = await parse_products_page(client, page)
+        
+        if not success:
+            print(f"Остановка парсинга на странице {page}")
+            break
+        
+        if len(page_products) == 0:
+            print(f"Страница {page} пустая. Останавливаем парсинг.")
+            break
+        
+        all_products.extend(page_products)
+        print(f"Страница {page}: получено {len(page_products)} товаров (всего: {len(all_products)})")
+        
+        page += 1
+    
+    print(f"Всего получено {len(all_products)} товаров с {page - 1} страниц")
+    return all_products
 
 def make_product_basket(nm_id):
     nm_id = int(nm_id)
@@ -225,7 +270,7 @@ def make_product_basket(nm_id):
         host = 53
     return host
 
-def parse_additional_data(article: str, precision: int) -> dict | None:
+async def parse_additional_data(client: httpx.AsyncClient, article: str, precision: int) -> dict | None:
     basket = make_product_basket(article)
     vol_part = article[0:len(article)-5]
     part_part = article[0:len(article)-3]
@@ -233,21 +278,31 @@ def parse_additional_data(article: str, precision: int) -> dict | None:
     urls_stack = [
         f"https://basket-{basket:02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}",
     ]
-    for i in range(1, precision):
-        urls_stack.append(f"https://basket-{(basket+i):02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}")
-        urls_stack.append(f"https://basket-{(basket-i):02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}")
+    for i in range(1, precision + 1):
+        if basket + i <= 53:
+            urls_stack.append(f"https://basket-{(basket+i):02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}")
+        if basket - i >= 1:
+            urls_stack.append(f"https://basket-{(basket-i):02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}")
 
     for url in urls_stack:
+        card = f"{url}/info/ru/card.json"
+        result = await fetch_card_data(client, card, url)
+        if result:
+            return result
+    return None
+    
+async def fetch_card_data(client: httpx.AsyncClient, card_url: str, base_url: str, max_retries: int = 2) -> dict | None:
+    for attempt in range(max_retries + 1):
         try:
-            card = f"{url}/info/ru/card.json"
-            r = requests.get(url=card, timeout=3)
+            r = await client.get(url=card_url, timeout=8.0)
             if r.status_code != 200:
-                continue
+                if attempt < max_retries:
+                    await asyncio.sleep(0.5)
+                    continue
+                return None
+            
             response = r.json()
-        except Exception as e:
-            print("Error on basket url:", card)
-            print(e)
-        else:
+            
             result = {
                 "images": None,
                 "description": None,
@@ -255,15 +310,22 @@ def parse_additional_data(article: str, precision: int) -> dict | None:
             }
 
             count_images = response["media"]["photo_count"]
-            result["images"] = [f"{url}/images/big/{i}.webp" for i in range(1, count_images+1)]
-            result["description"] = response["description"]
+            result["images"] = [f"{base_url}/images/big/{i}.webp" for i in range(1, count_images+1)]
+            result["description"] = response.get("description")
             if response.get("options"):
                 for option in response["options"]:
                     result["characteristics"].update({option["name"]: option["value"]})
             return result
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as e:
+            if attempt < max_retries:
+                await asyncio.sleep(0.5)
+                continue
+            return None
+        except Exception:
+            return None
     return None
 
-def parse_seller_data(article: str) -> dict | None:
+async def parse_seller_data(client: httpx.AsyncClient, article: str, max_retries: int = 2) -> dict | None:
     main_url = "https://www.wildberries.ru/__internal/card/cards/v4/" \
         "detail?appType=1" \
         "&curr=rub" \
@@ -273,40 +335,76 @@ def parse_seller_data(article: str) -> dict | None:
         "&ab_testing=false" \
         "&lang=ru" \
         f"&nm={article}"
-    try:
-        r = requests.get(url=main_url, headers=HEADERS)
-        response = r.json()
-    except Exception as e:
-        print("Error:", e)
-    else:
-        result = {
-            "seller": None,
-            "seller_id": None
-        }
-        result["seller"] = response["products"][0].get("supplier")
-        result["seller_id"] = response["products"][0].get("supplierId")
-        return result
+    
+    for attempt in range(max_retries + 1):
+        try:
+            r = await client.get(url=main_url, headers=HEADERS, timeout=8.0)
+            if r.status_code != 200:
+                if attempt < max_retries:
+                    await asyncio.sleep(0.5)
+                    continue
+                return None
+            
+            response = r.json()
+            
+            if "products" not in response or len(response["products"]) == 0:
+                return None
+            
+            result = {
+                "seller": None,
+                "seller_id": None
+            }
+            result["seller"] = response["products"][0].get("supplier")
+            result["seller_id"] = response["products"][0].get("supplierId")
+            return result
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError):
+            if attempt < max_retries:
+                await asyncio.sleep(0.5)
+                continue
+            return None
+        except Exception:
+            return None
     return None
 
 
-if __name__ == "__main__":
-    products = parse_products_data()
-    print("Получили основные товары!")
-    print("Делаем запросы к каждому товару отдельно")
-    for prod in products:
-        seller_info = parse_seller_data(str(prod["article"]))
+async def process_product(client: httpx.AsyncClient, prod: dict, semaphore: asyncio.Semaphore, precision: int = 10) -> dict:
+    async with semaphore:
+        article = str(prod["article"])
+
+        seller_task = parse_seller_data(client, article)
+        additional_task = parse_additional_data(client, article, precision)
+
+        seller_info, additional = await asyncio.gather(seller_task, additional_task)
+
         if seller_info:
             prod.update(seller_info)
-        additional = parse_additional_data(str(prod["article"]), 5)
         if additional:
             prod.update(additional)
-            print("Загрузили описание товара", prod["article"])
+            print(f"Загрузили описание товара {article}")
         else:
-            print("НЕ загрузили описание товара", prod["article"])
+            print(f"НЕ загрузили описание товара {article}")
 
+        return prod
 
+async def main():
+    timeout = httpx.Timeout(10.0, connect=5.0)
+    limits = httpx.Limits(max_keepalive_connections=10, max_connections=20)
+    
+    async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
+        products = await parse_products_data(client)
+        print(f"Получили {len(products)} основных товаров!")
+        print("Делаем запросы к каждому товару отдельно (параллельно с ограничениями)")
+        
+        semaphore = asyncio.Semaphore(SEMAPHORE_MAX_CONN)
+        
+        tasks = [process_product(client, prod, semaphore, PRECISION) for prod in products]
+        products = await asyncio.gather(*tasks)
+    
     write_to_json("test.json", products)
     print("Записали в JSON файл")
     
     write_to_excel("products.xlsx", products)
     print("Записали в Excel файл")
+
+if __name__ == "__main__":
+    asyncio.run(main())
