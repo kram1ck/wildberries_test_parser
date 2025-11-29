@@ -1,0 +1,261 @@
+from calendar import c
+import json
+import requests
+
+QUERY = "пальто"
+from headers import HEADERS
+
+
+def write_to_json(file: str, products: list):
+    with open(file, "w", encoding="utf-8") as f:
+        json.dump(products, f, ensure_ascii=False, indent=2)
+
+def parse_products_data() -> list[dict]:
+    main_url = f"https://www.wildberries.ru/__internal/search/exactmatch/ru/common/v18/" \
+        "search?ab_testing=false" \
+        "&ab_testing=false" \
+        "&appType=1" \
+        "&curr=rub" \
+        "&dest=12358357" \
+        "&hide_dtype=9;11" \
+        "&inheritFilters=false" \
+        "&lang=ru" \
+        "&mdg=4" \
+        f"&query={QUERY}" \
+        "&resultset=catalog" \
+        "&sort=popular" \
+        "&spp=30" \
+        "&suppressSpellcheck=false"
+
+    r = requests.get(url=main_url, headers=HEADERS)
+    products = []
+    try:
+        data = r.json()
+        for prod in data["products"]:
+            try:
+                result = {
+                    "link": None,
+                    "article": None,
+                    "name": None,
+                    "price": None,
+                    "sizes": None,
+                    "remaining": None,
+                    "rating": None,
+                    "feedbacks": None
+                }
+                result["link"] = f"https://www.wildberries.ru/catalog/{prod.get("id")}/detail.aspx"
+                result["article"] = prod.get("id")
+                result["name"] = prod.get("name")
+
+                sizes = prod.get("sizes")
+                result["price"] = sizes[0]["price"]["product"]
+                result["sizes"] = [size.get("name") for size in sizes]
+
+                remain = int(prod.get("totalQuantity"))
+                result["remaining"] = remain if remain <= 50 else None
+                result["rating"] = prod.get("reviewRating")
+                result["feedbacks"] = prod.get("nmFeedbacks")
+            except Exception as e:
+                print("Ошибка при заполнении данных: ", e)
+                continue
+            else:
+                products.append(result)
+    except Exception as e:
+        print("Ошибка при чтении данных: ", e)
+    return products
+
+def make_product_basket(nm_id):
+    nm_id = int(nm_id)
+    vol = nm_id // 100000
+
+    if 0 <= vol <= 143:
+        host = 1
+    elif 144 <= vol <= 287:
+        host = 2
+    elif 288 <= vol <= 431:
+        host = 3
+    elif 432 <= vol <= 719:
+        host = 4
+    elif 720 <= vol <= 1007:
+        host = 5
+    elif 1008 <= vol <= 1061:
+        host = 6
+    elif 1062 <= vol <= 1115:
+        host = 7
+    elif 1116 <= vol <= 1169:
+        host = 8
+    elif 1170 <= vol <= 1313:
+        host = 9
+    elif 1314 <= vol <= 1601:
+        host = 10
+    elif 1602 <= vol <= 1655:
+        host = 11
+    elif 1656 <= vol <= 1919:
+        host = 12
+    elif 1920 <= vol <= 2045:
+        host = 13
+    elif 2046 <= vol <= 2189:
+        host = 14
+    elif 2190 <= vol <= 2405:
+        host = 15
+    elif 2406 <= vol <= 2621:
+        host = 16
+    elif 2622 <= vol <= 2837:
+        host = 17
+    elif 2838 <= vol <= 3053:
+        host = 18
+    elif 3054 <= vol <= 3269:
+        host = 19
+    elif 3270 <= vol <= 3485:
+        host = 20
+    elif 3486 <= vol <= 3701:
+        host = 21
+    elif 3702 <= vol <= 3917:
+        host = 22
+    elif 3918 <= vol <= 4133:
+        host = 23
+    elif 4134 <= vol <= 4349:
+        host = 24
+    elif 4350 <= vol <= 4565:
+        host = 25
+    elif 4566 <= vol <= 4781:
+        host = 26
+    elif 4782 <= vol <= 4997:
+        host = 27
+    elif 4998 <= vol <= 5213:
+        host = 28
+    elif 5214 <= vol <= 5429:
+        host = 29
+    elif 5430 <= vol <= 5645:
+        host = 30
+    elif 5646 <= vol <= 5861:
+        host = 31
+    elif 5862 <= vol <= 6077:
+        host = 32
+    elif 6078 <= vol <= 6293:
+        host = 33
+    elif 6294 <= vol <= 6509:
+        host = 34
+    elif 6510 <= vol <= 6725:
+        host = 35
+    elif 6726 <= vol <= 6941:
+        host = 36
+    elif 6942 <= vol <= 7157:
+        host = 37
+    elif 7158 <= vol <= 7373:
+        host = 38
+    elif 7374 <= vol <= 7589:
+        host = 39
+    elif 7590 <= vol <= 7805:
+        host = 40
+    elif 7806 <= vol <= 8021:
+        host = 41
+    elif 8022 <= vol <= 8237:
+        host = 42
+    elif 8238 <= vol <= 8453:
+        host = 43
+    elif 8454 <= vol <= 8669:
+        host = 44
+    elif 8670 <= vol <= 8885:
+        host = 45
+    elif 8886 <= vol <= 9101:
+        host = 46
+    elif 9102 <= vol <= 9317:
+        host = 47
+    elif 9318 <= vol <= 9533:
+        host = 48
+    elif 9534 <= vol <= 9749:
+        host = 49
+    elif 9750 <= vol <= 9965:
+        host = 50
+    elif 9966 <= vol <= 10181:
+        host = 51
+    elif 10182 <= vol <= 10397:
+        host = 52
+    elif 10398 <= vol <= 10613:
+        host = 53
+    return host
+
+def parse_additional_data(article: str, precision: int) -> dict | None:
+    basket = make_product_basket(article)
+    vol_part = article[0:len(article)-5]
+    part_part = article[0:len(article)-3]
+    
+    urls_stack = [
+        f"https://basket-{basket:02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}",
+    ]
+    for i in range(0, precision):
+        urls_stack.append(f"https://basket-{(basket+i):02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}")
+    for i in range(0, precision):
+        urls_stack.append(f"https://basket-{(basket-i):02d}.wbbasket.ru/vol{vol_part}/part{part_part}/{article}")
+
+    for url in urls_stack:
+        try:
+            card = f"{url}/info/ru/card.json"
+            r = requests.get(url=card, timeout=3)
+            if r.status_code != 200:
+                continue
+            response = r.json()
+        except Exception as e:
+            print("Error on basket url:", card)
+            print(e)
+        else:
+            result = {
+                "images": None,
+                "description": None,
+                "characteristics": {}
+            }
+
+            count_images = response["media"]["photo_count"]
+            result["images"] = [f"{url}/images/big/{i}.webp" for i in range(1, count_images+1)]
+            result["description"] = response["description"]
+            if response.get("options"):
+                for option in response["options"]:
+                    result["characteristics"].update({option["name"]: option["value"]})
+            return result
+    return None
+
+
+def parse_seller_data(article: str) -> dict | None:
+    main_url = "https://www.wildberries.ru/__internal/card/cards/v4/" \
+        "detail?appType=1" \
+        "&curr=rub" \
+        "&dest=-3217375" \
+        "&spp=30" \
+        "&hide_dtype=9%3B11&mdg=4" \
+        "&ab_testing=false" \
+        "&lang=ru" \
+        f"&nm={article}"
+    try:
+        r = requests.get(url=main_url, headers=HEADERS)
+        response = r.json()
+    except Exception as e:
+        print("Error:", e)
+    else:
+        result = {
+            "seller": None,
+            "seller_id": None
+        }
+        result["seller"] = response["products"][0].get("supplier")
+        result["seller_id"] = response["products"][0].get("supplierId")
+        return result
+    return None
+
+
+products = parse_products_data()
+print("Получили основные товары!")
+print("Делаем запросы к каждому товару отдельно")
+for prod in products:
+    additional = parse_additional_data(str(prod["article"]), 5)
+    if additional:
+        prod.update(additional)
+        print("Загрузили описание товара", prod["article"])
+    else:
+        print("НЕ загрузили описание товара", prod["article"])
+    seller_info = parse_seller_data(str(prod["article"]))
+    if seller_info:
+        prod.update(seller_info)
+    
+
+write_to_json("test.json", products)
+print("Записали в файл")
