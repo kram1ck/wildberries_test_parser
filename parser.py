@@ -3,7 +3,6 @@ import asyncio
 import httpx
 import pandas as pd
 from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
@@ -14,7 +13,10 @@ QUERY = "пальто из натуральной шерсти"
 MAX_PAGES = 100
 SEMAPHORE_MAX_CONN = 10
 PRECISION = 10
-from headers import HEADERS as BASE_HEADERS
+try:
+    from headers import HEADERS as BASE_HEADERS
+except ImportError:
+    BASE_HEADERS = {}
 
 # Глобальная переменная для headers, которая будет обновлена с cookies из браузера
 HEADERS = BASE_HEADERS.copy()
@@ -474,7 +476,7 @@ async def main():
         tasks = [process_product(client, prod, semaphore, PRECISION) for prod in products]
         products = await asyncio.gather(*tasks)
     
-    write_to_json("test.json", products)
+    write_to_json("products.json", products)
     print("Записали в JSON файл")
     
     write_to_excel("products.xlsx", products)
