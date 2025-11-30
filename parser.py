@@ -2,6 +2,7 @@ import json
 import asyncio
 import httpx
 import pandas as pd
+import re
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
@@ -72,6 +73,18 @@ def update_headers_with_cookies(cookies: str) -> dict:
     return updated_headers
 
 
+def clean_text(text: str) -> str:
+    """Очищает текст от HTML тегов и переносов строк, возвращает чистый текст"""
+    if not text or not isinstance(text, str):
+        return ""
+    
+    text = re.sub(r'<[^>]+>', '', text)
+    text = text.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+    text = re.sub(r'\s+', ' ', text)
+    text = text.strip()
+    
+    return text
+
 def write_to_json(file: str, products: list):
     with open(file, "w", encoding="utf-8") as f:
         json.dump(products, f, ensure_ascii=False, indent=2)
@@ -102,7 +115,13 @@ def write_to_excel(file: str, products: list):
         row["Отзывы"] = prod.get("feedbacks")
         row["Продавец"] = prod.get("seller")
         row["ID продавца"] = prod.get("seller_id")
-        row["Описание"] = prod.get("description")
+        
+        # Очищаем описание от HTML и переносов строк
+        description = prod.get("description")
+        if description:
+            row["Описание"] = clean_text(str(description))[0:100]
+        else:
+            row["Описание"] = None
         
         sizes = prod.get("sizes")
         if sizes:
@@ -124,14 +143,29 @@ def write_to_excel(file: str, products: list):
             for char_name in all_characteristics:
                 row[char_name] = None
         
+        description = prod.get("description")
+        if description:
+            row["Описание"] = clean_text(str(description))[0:100]
+        else:
+            row["Описание"] = None
+
         excel_data.append(row)
+
+
     
     df = pd.DataFrame(excel_data)
     try:
-        df.to_excel(file, index=False, engine='openpyxl')
+        # Используем ExcelWriter для более надежной записи больших файлов
+        with pd.ExcelWriter(file, engine='openpyxl') as writer:
+            df.to_excel(writer, index=False, sheet_name='Sheet1')
+        
         print(f"Данные успешно экспортированы в {file}")
+        # print(f"Создано {len(all_characteristics)} столбцов для характеристик")
+        print(f"Всего строк: {len(df)}")
     except Exception as e:
         print(f"Ошибка при экспорте в Excel:", e)
+        import traceback
+        traceback.print_exc()
 
 async def parse_products_page(client: httpx.AsyncClient, page: int) -> tuple[list[dict], bool]:
     main_url = f"https://www.wildberries.ru/__internal/search/exactmatch/ru/common/v18/" \
@@ -381,7 +415,13 @@ async def fetch_card_data(client: httpx.AsyncClient, card_url: str, base_url: st
 
             count_images = response["media"]["photo_count"]
             result["images"] = [f"{base_url}/images/big/{i}.webp" for i in range(1, count_images+1)]
-            result["description"] = response.get("description")
+            
+            # Очищаем описание от HTML и переносов строк при получении
+            description = response.get("description")
+            if description:
+                result["description"] = clean_text(str(description))
+            else:
+                result["description"] = None
             if response.get("options"):
                 for option in response["options"]:
                     result["characteristics"].update({option["name"]: option["value"]})
@@ -468,8 +508,8 @@ async def main():
     
     async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
         products = await parse_products_data(client)
-        print(f"Получили {len(products)} основных товаров!")
-        print("Делаем запросы к каждому товару отдельно (параллельно с ограничениями)")
+        print(f"Получили {len(products)} товаров!")
+        print("Делаем запросы к каждому товару отдельно")
         
         semaphore = asyncio.Semaphore(SEMAPHORE_MAX_CONN)
         
